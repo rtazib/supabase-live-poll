@@ -1,0 +1,291 @@
+<!DOCTYPE html>
+<html lang="nl">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Live Poll – Supabase demo</title>
+<script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/qrcodejs/1.0.0/qrcode.min.js"></script>
+<style>
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  body {
+    font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+    background: #0f1115; color: #f3f4f6; min-height: 100vh; overflow-x: hidden;
+  }
+  h1 { font-weight: 700; line-height: 1.2; }
+  button { font: inherit; cursor: pointer; border: none; }
+
+  /* ---------- Presentatiescherm ---------- */
+  .screen header { padding: 32px 48px 0; }
+  .screen h1 { font-size: 44px; margin-top: 12px; }
+  .badge {
+    display: inline-block; padding: 6px 14px; border-radius: 999px;
+    background: #1f2937; color: #9ca3af; font-size: 15px;
+  }
+  .badge.live { background: #064e3b; color: #6ee7b7; }
+  .screen main {
+    display: grid; grid-template-columns: 1fr 320px; gap: 48px; padding: 32px 48px;
+  }
+  .bar { margin-bottom: 28px; }
+  .bar-label {
+    display: flex; justify-content: space-between; font-size: 24px; margin-bottom: 10px;
+  }
+  .bar-label .count { color: #9ca3af; font-variant-numeric: tabular-nums; }
+  .track { height: 48px; background: #1f2937; border-radius: 12px; overflow: hidden; }
+  .fill {
+    height: 100%; width: 0; border-radius: 12px;
+    transition: width 0.8s cubic-bezier(.22, 1, .36, 1);
+  }
+  aside { text-align: center; }
+  .qr { background: #fff; padding: 16px; border-radius: 16px; display: inline-block; }
+  .url { margin-top: 10px; font-size: 13px; color: #9ca3af; word-break: break-all; }
+  .total { margin: 20px 0; font-size: 22px; }
+  .total span { font-size: 56px; font-weight: 700; display: block; color: #3ecf8e; }
+  .hack {
+    width: 100%; padding: 12px; border-radius: 10px;
+    background: #7f1d1d; color: #fecaca; font-size: 16px;
+  }
+  .hack:hover { background: #991b1b; }
+  .log {
+    margin-top: 12px; text-align: left; font-size: 12px; line-height: 1.5;
+    white-space: pre-wrap; color: #d1d5db; font-family: ui-monospace, Consolas, monospace;
+  }
+  #floaters { position: fixed; inset: 0; pointer-events: none; overflow: hidden; }
+  .floater {
+    position: absolute; bottom: -60px; font-size: 48px;
+    animation: rise 3.2s ease-out forwards;
+  }
+  @keyframes rise {
+    0%   { transform: translateY(0) scale(.6); opacity: 0; }
+    15%  { opacity: 1; transform: translateY(-15vh) scale(1.1); }
+    100% { transform: translateY(-105vh) scale(1); opacity: 0; }
+  }
+
+  /* ---------- Stemscherm (gsm) ---------- */
+  .voter { max-width: 480px; margin: 0 auto; padding: 32px 20px; }
+  .eyebrow { color: #3ecf8e; font-size: 14px; letter-spacing: .08em; text-transform: uppercase; }
+  .voter h1 { font-size: 26px; margin: 8px 0 24px; }
+  .option {
+    display: block; width: 100%; text-align: left; padding: 18px 20px; margin-bottom: 12px;
+    border-radius: 14px; background: #1f2937; color: #f3f4f6; font-size: 18px;
+    border: 2px solid transparent; transition: transform .1s, border-color .2s;
+  }
+  .option:active { transform: scale(.98); }
+  .option.selected { border-color: var(--c); background: #111827; }
+  .option .dot {
+    display: inline-block; width: 12px; height: 12px; border-radius: 50%;
+    background: var(--c); margin-right: 12px;
+  }
+  .msg { min-height: 24px; margin: 8px 0 28px; color: #9ca3af; font-size: 15px; }
+  .reactions { display: flex; justify-content: space-between; gap: 8px; }
+  .reactions button {
+    flex: 1; font-size: 30px; padding: 12px 0; border-radius: 14px; background: #1f2937;
+  }
+  .reactions button:active { transform: scale(.9); }
+  .hint { margin-top: 10px; font-size: 13px; color: #6b7280; text-align: center; }
+</style>
+</head>
+<body>
+<div id="app"></div>
+
+<script>
+// =====================================================================
+// 1. CONFIG — vul hier je eigen projectgegevens in
+//    (Supabase Dashboard → Project Settings → API)
+//    De anon/publishable key mag publiek zijn: RLS beschermt de data.
+// =====================================================================
+const SUPABASE_URL = 'https://YOUR-PROJECT-REF.supabase.co';
+const SUPABASE_KEY = 'YOUR-ANON-OR-PUBLISHABLE-KEY';
+
+const QUESTION = 'Welke backend kies jij voor een startup-MVP?';
+const OPTIONS = [
+  { id: 'supabase',   label: 'Supabase',                    color: '#3ECF8E' },
+  { id: 'firebase',   label: 'Firebase',                    color: '#FFCA28' },
+  { id: 'springboot', label: 'Eigen backend (Spring Boot)', color: '#818CF8' },
+  { id: 'unsure',     label: 'Geen idee 🤷',                color: '#9CA3AF' },
+];
+const REACTIONS = ['🔥', '👏', '🤯', '😂', '❤️'];
+
+// =====================================================================
+// 2. Supabase client
+// =====================================================================
+const db = supabase.createClient(SUPABASE_URL, SUPABASE_KEY);
+const reactionChannel = db.channel('reactions');
+const app = document.getElementById('app');
+const isScreen = new URLSearchParams(location.search).has('screen');
+
+if (isScreen) initScreen(); else initVoter();
+
+// =====================================================================
+// 3. PRESENTATIESCHERM  (index.html?screen)
+// =====================================================================
+async function initScreen() {
+  document.body.classList.add('screen');
+  const voteUrl = location.origin + location.pathname;
+
+  app.innerHTML = `
+    <header>
+      <span class="badge" id="status">● verbinden…</span>
+      <h1>${QUESTION}</h1>
+    </header>
+    <main>
+      <section id="bars"></section>
+      <aside>
+        <div class="qr" id="qr"></div>
+        <p class="url">${voteUrl}</p>
+        <p class="total"><span id="total">0</span>stemmen</p>
+        <button class="hack" id="hack">🔓 Probeer de data te hacken</button>
+        <pre class="log" id="hackLog"></pre>
+      </aside>
+    </main>
+    <div id="floaters"></div>`;
+
+  new QRCode(document.getElementById('qr'), { text: voteUrl, width: 240, height: 240 });
+  buildBars();
+  await refreshResults();
+
+  // Postgres Changes: luister naar elke INSERT/UPDATE/DELETE op votes
+  db.channel('votes-live')
+    .on('postgres_changes', { event: '*', schema: 'public', table: 'votes' }, refreshResults)
+    .subscribe(status => {
+      const el = document.getElementById('status');
+      const live = status === 'SUBSCRIBED';
+      el.textContent = live ? '● live' : '● ' + status.toLowerCase();
+      el.classList.toggle('live', live);
+    });
+
+  // Broadcast: emoji-reacties (gaan NIET via de database)
+  reactionChannel
+    .on('broadcast', { event: 'reaction' }, ({ payload }) => floatEmoji(payload.emoji))
+    .subscribe();
+
+  document.getElementById('hack').onclick = tryHack;
+}
+
+function buildBars() {
+  document.getElementById('bars').innerHTML = OPTIONS.map(o => `
+    <div class="bar">
+      <div class="bar-label"><span>${o.label}</span><span class="count" id="count-${o.id}">0 · 0%</span></div>
+      <div class="track"><div class="fill" id="fill-${o.id}" style="background:${o.color}"></div></div>
+    </div>`).join('');
+}
+
+async function refreshResults() {
+  const { data, error } = await db.from('votes').select('choice');
+  if (error) { console.error(error); return; }
+
+  const total = data.length;
+  const counts = {};
+  data.forEach(v => { counts[v.choice] = (counts[v.choice] || 0) + 1; });
+
+  document.getElementById('total').textContent = total;
+  OPTIONS.forEach(o => {
+    const n = counts[o.id] || 0;
+    const pct = total ? Math.round((n / total) * 100) : 0;
+    document.getElementById(`fill-${o.id}`).style.width = pct + '%';
+    document.getElementById(`count-${o.id}`).textContent = `${n} · ${pct}%`;
+  });
+}
+
+function floatEmoji(emoji) {
+  if (!REACTIONS.includes(emoji)) return;
+  const el = document.createElement('span');
+  el.className = 'floater';
+  el.textContent = emoji;
+  el.style.left = (5 + Math.random() * 90) + '%';
+  document.getElementById('floaters').appendChild(el);
+  setTimeout(() => el.remove(), 3300);
+}
+
+// Demo: laat zien dat Row Level Security aanvallen tegenhoudt
+async function tryHack() {
+  const log = document.getElementById('hackLog');
+  log.textContent = 'Aanval 1: DELETE alle stemmen…\n';
+  const del = await db.from('votes').delete().gte('id', 0).select();
+  if (del.error) {
+    log.textContent += `🛡️ Geblokkeerd: ${del.error.message}\n`;
+  } else if (del.data.length === 0) {
+    log.textContent += '🛡️ Geblokkeerd door RLS: 0 rijen verwijderd\n';
+  } else {
+    log.textContent += `⚠️ ${del.data.length} rijen verwijderd! Controleer je policies!\n`;
+  }
+
+  log.textContent += '\nAanval 2: INSERT nep-stem voor iemand anders…\n';
+  const ins = await db.from('votes').insert({
+    user_id: '00000000-0000-0000-0000-000000000000',
+    choice: 'firebase',
+  });
+  log.textContent += ins.error
+    ? `🛡️ Geblokkeerd: ${ins.error.message}\n`
+    : '⚠️ Gelukt?! Controleer je policies!\n';
+}
+
+// =====================================================================
+// 4. STEMSCHERM  (index.html, via QR-code op de gsm)
+// =====================================================================
+async function initVoter() {
+  app.innerHTML = `
+    <div class="voter">
+      <p class="eyebrow">Live poll</p>
+      <h1>${QUESTION}</h1>
+      <div id="options"></div>
+      <p class="msg" id="msg">Verbinden…</p>
+      <div class="reactions" id="reactions"></div>
+      <p class="hint">Tik op een emoji om te reageren op het grote scherm</p>
+    </div>`;
+  const msg = text => { document.getElementById('msg').textContent = text; };
+
+  // Anoniem inloggen → elke gsm krijgt een eigen user id (en JWT)
+  let { data: { session } } = await db.auth.getSession();
+  if (!session) {
+    const { data, error } = await db.auth.signInAnonymously();
+    if (error) { msg('✗ Inloggen mislukt: ' + error.message); return; }
+    session = data.session;
+  }
+  const userId = session.user.id;
+
+  // Eigen stem ophalen (als je de pagina herlaadt)
+  const { data: mine } = await db.from('votes').select('choice').eq('user_id', userId).maybeSingle();
+  let current = mine ? mine.choice : null;
+
+  function renderOptions() {
+    document.getElementById('options').innerHTML = OPTIONS.map(o => `
+      <button class="option ${current === o.id ? 'selected' : ''}" style="--c:${o.color}" data-id="${o.id}">
+        <span class="dot"></span>${o.label}
+      </button>`).join('');
+    document.querySelectorAll('.option').forEach(btn => {
+      btn.onclick = () => vote(btn.dataset.id);
+    });
+  }
+
+  async function vote(choice) {
+    msg('Bezig…');
+    const { error } = await db
+      .from('votes')
+      .upsert({ user_id: userId, choice }, { onConflict: 'user_id' });
+    if (error) { msg('✗ ' + error.message); return; }
+    current = choice;
+    renderOptions();
+    msg('✓ Stem ontvangen! Je mag nog van mening veranderen.');
+  }
+
+  renderOptions();
+  msg(current ? '✓ Je hebt al gestemd. Je mag nog wisselen.' : 'Kies een antwoord 👇');
+
+  // Emoji-reacties via Broadcast
+  reactionChannel.subscribe();
+  let lastSent = 0;
+  const box = document.getElementById('reactions');
+  box.innerHTML = REACTIONS.map(e => `<button data-e="${e}">${e}</button>`).join('');
+  box.querySelectorAll('button').forEach(btn => {
+    btn.onclick = () => {
+      const now = Date.now();
+      if (now - lastSent < 400) return; // anti-spam
+      lastSent = now;
+      reactionChannel.send({ type: 'broadcast', event: 'reaction', payload: { emoji: btn.dataset.e } });
+    };
+  });
+}
+</script>
+</body>
+</html>
